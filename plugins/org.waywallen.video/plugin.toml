@@ -25,7 +25,7 @@ spawn_version = 10
 
 [renderers.waywallen-video.settings]
 loop_file = { type = "string", default = "inf", choices = ["inf", "no"], identity = false, label = { msgid = "Loop playback" }, group = "playback", group_label = { msgid = "Playback" }, order = 10 }
-hwdec = { type = "string", default = "auto", choices = ["auto", "vaapi", "vulkan", "none"], identity = false, label = { msgid = "Hardware decoding" }, group = "decode", group_label = { msgid = "Decoding" }, order = 20 }
+hwdec = { type = "string", default = "auto", choices = ["auto", "vaapi", "vulkan", "cuda", "none"], identity = false, label = { msgid = "Hardware decoding" }, group = "decode", group_label = { msgid = "Decoding" }, order = 20 }
 render_node = { type = "string", default = "", identity = true, label = { msgid = "Render node" }, group = "decode", group_label = { msgid = "Decoding" }, order = 30 }
 volume = { type = "u32", default = 100, min = 0, max = 100, step = 1, identity = false, label = { msgid = "Volume" }, group = "audio", group_label = { msgid = "Audio" }, order = 40 }
 enable_audio = { type = "bool", default = true, identity = false, label = { msgid = "Enable audio" }, group = "audio", group_label = { msgid = "Audio" }, order = 35 }

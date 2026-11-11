@@ -29,7 +29,7 @@ struct Options {
     std::string ipc_path;
     std::string video_path;
     std::string render_node; // e.g. "/dev/dri/renderD128"; empty → auto-pick
-    std::string hwdec;       // selftest: "auto" | "vulkan" | "vaapi" | "none"
+    std::string hwdec;       // selftest: "auto" | "vulkan" | "vaapi" | "cuda" | "none"
     uint32_t    width { 1920 };
     uint32_t    height { 1080 };
     bool        loop_file { true };
@@ -335,6 +335,7 @@ wavsen::video::HwAccel parse_hwdec(const char* v) {
     if (! v || ! *v) return wavsen::video::HwAccel::Auto;
     if (std::strcmp(v, "vulkan") == 0) return wavsen::video::HwAccel::Vulkan;
     if (std::strcmp(v, "vaapi") == 0) return wavsen::video::HwAccel::Vaapi;
+    if (std::strcmp(v, "cuda") == 0) return wavsen::video::HwAccel::Cuda;
     if (std::strcmp(v, "none") == 0) return wavsen::video::HwAccel::None;
     return wavsen::video::HwAccel::Auto;
 }
@@ -344,6 +345,7 @@ const char* hwdec_label(wavsen::video::HwAccel h) {
     case wavsen::video::HwAccel::Auto: return "auto";
     case wavsen::video::HwAccel::Vulkan: return "vulkan";
     case wavsen::video::HwAccel::Vaapi: return "vaapi";
+    case wavsen::video::HwAccel::Cuda: return "cuda";
     case wavsen::video::HwAccel::None: return "none";
     case wavsen::video::HwAccel::VideoToolbox: return "videotoolbox";
     }
@@ -360,7 +362,9 @@ const char* kind_label(wavsen::video::FrameKind k) {
     return "?";
 }
 
-const char* runtime_hwdec_label(wavsen::video::FrameKind kind) {
+const char* runtime_hwdec_label(wavsen::video::FrameKind kind, wavsen::video::HwAccel backend) {
+    /* NVDEC lands its frames in system memory, so the frame kind alone reads "sw". */
+    if (backend == wavsen::video::HwAccel::Cuda) return "cuda";
     switch (kind) {
     case wavsen::video::FrameKind::Sw: return "sw";
     case wavsen::video::FrameKind::VideoToolbox: return "videotoolbox";
@@ -382,8 +386,8 @@ void publish_clear_color(HostState& host, const ClearColor& c) {
     }
 }
 
-void publish_hwdec_tag(HostState& host, wavsen::video::FrameKind kind) {
-    const char*                 value = runtime_hwdec_label(kind);
+void publish_hwdec_tag(HostState& host, const wavsen::video::VideoDecoder& decoder) {
+    const char*                 value = runtime_hwdec_label(decoder.kind(), decoder.backend());
     std::lock_guard<std::mutex> send_lk(host.send_mu);
     if (host.reported_hwdec == value) return;
 
@@ -1377,8 +1381,9 @@ int run(int argc, char** argv) {
                               .height_alignment = 2 };
     }
     host.loop_value.store(opt.loop_file, std::memory_order_release);
-    rstd_info("waywallen-video-renderer: hwdec={}, decoder kind={}",
+    rstd_info("waywallen-video-renderer: hwdec={}, decoder backend={} kind={}",
               hwdec_label(hwaccel),
+              hwdec_label(decoder->get()->backend()),
               kind_label(decoder->get()->kind()));
 
     /* --- Audio: open the same file as an rstd byte stream and attach AvPlayer.
@@ -1513,7 +1518,7 @@ int run(int argc, char** argv) {
         die("ww_bridge_pool_advertise_caps failed: " + std::to_string(rc));
 
     publish_clear_color(host, host.scheme_color);
-    publish_hwdec_tag(host, decoder->get()->kind());
+    publish_hwdec_tag(host, *decoder->get());
     if (automatic && ww_bridge_send_render_target_capabilities(host.sock, &host.target_caps) != 0)
         die("send render target capabilities failed");
     rstd_info("waywallen-video-renderer: ready ({}x{}, loop={}, GPU YUV→RGB), "
@@ -1728,7 +1733,7 @@ int run(int argc, char** argv) {
                     // Video reopened at PTS 0 — keep audio aligned.
                     if (auto* player = current_av_player()) player->seek_to_start();
                     prev_pts = rstd::f64(-1.0);
-                    publish_hwdec_tag(host, decoder->get()->kind());
+                    publish_hwdec_tag(host, *decoder->get());
                     rstd_info("waywallen-video-renderer: reopened, kind={}",
                               kind_label(decoder->get()->kind()));
                 }
