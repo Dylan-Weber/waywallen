@@ -909,6 +909,7 @@ Item {
                         return minText.length > maxText.length ? minText : maxText;
                     }
                     valueTypescale: MD.Token.typescale.body_small
+                    valueSuffix: m_prop_delegate.valueSuffix.trim()
                     function displayValue(v) {
                         return Number(v).toFixed(m_prop_delegate.maxVal > 10 ? 0 : 3) + m_prop_delegate.valueSuffix;
                     }

@@ -1,0 +1,7 @@
+module Qcm.Material
+singleton Token 1.0 Token.qml
+Slider 1.0 Slider.qml
+Text 1.0 Text.qml
+TextField 1.0 TextField.qml
+TextMetrics 1.0 TextMetrics.qml
+TextFieldState 1.0 TextFieldState.qml

@@ -99,6 +99,7 @@ MD.BottomSheet {
                     stepSize: control.tweak.itemSizeStep
                     snapMode: MD.Slider.SnapAlways
                     value: control.tweak.itemSize
+                    valueSuffix: qsTr("px")
                     valueText: qsTr("%1 px").arg(Math.round(value))
                     valueMaxText: qsTr("%1 px").arg(Math.round(to))
                     onValueChangeRequested: value => control.tweak.setItemSize(value)
@@ -150,6 +151,7 @@ MD.BottomSheet {
                     stepSize: 1
                     snapMode: MD.Slider.SnapAlways
                     value: Math.max(0, control.tweak.imageCacheOptions.indexOf(control.tweak.imageCacheMiB))
+                    editable: false
                     valueText: qsTr("%1 MiB").arg(control.tweak.imageCacheOptions[Math.round(value)])
                     valueMaxText: qsTr("512 MiB")
                     onValueChangeRequested: value => control.tweak.setImageCacheMiB(control.tweak.imageCacheOptions[Math.round(value)])

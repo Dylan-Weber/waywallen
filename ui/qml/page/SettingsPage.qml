@@ -1638,6 +1638,7 @@ MD.Page {
                     snapMode: MD.Slider.SnapAlways
                     maxVisibleStops: 8
                     live: false
+                    valueSuffix: qsTr("MiB")
                     valueText: W.I18n.formatBytes(Math.round(previewValue) * 1024 * 1024)
                     valueMaxText: W.I18n.formatBytes(to * 1024 * 1024)
                     onValueChangeRequested: value => W.Global.networkCacheMaximumMiB = Math.round(value)

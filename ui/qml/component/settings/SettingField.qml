@@ -142,6 +142,12 @@ ColumnLayout {
         return root._isIntegerType(schema.type) ? 1 : 0.01;
     }
 
+    function _stepDecimals() {
+        const s = Number(_stepFor().toPrecision(10)).toString();
+        const dot = s.indexOf(".");
+        return (dot < 0 || s.indexOf("e") >= 0) ? 0 : Math.min(s.length - dot - 1, 6);
+    }
+
     // Forward the user's edit but never write `root.value` ourselves —
     // `value` stays bound to the parent's expression so external pushes
     // (reset, daemon SettingsChanged) always reach us. The Connections
@@ -251,6 +257,8 @@ ColumnLayout {
             to: root._toFloat(root.schema.max, 1)
             stepSize: root._stepFor()
             snapMode: MD.Slider.SnapAlways
+            // The daemon validates range only, so typed values stay exact.
+            decimals: root._isIntegerType(root.schema.type) ? 0 : Math.max(2, root._stepDecimals())
             value: root._toFloat(root.value, from)
             valueText: displayValue(value)
             valueMaxText: {
@@ -265,7 +273,7 @@ ColumnLayout {
                 if (root._isIntegerType(root.schema.type)) {
                     root._emit(Math.round(value).toString());
                 } else {
-                    root._emit(value.toString());
+                    root._emit(Number(value.toFixed(Math.max(2, root._stepDecimals()))).toString());
                 }
             }
             Connections {
