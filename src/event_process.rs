@@ -17,6 +17,35 @@ struct RecallKey {
     canvas_id: Option<String>,
 }
 
+/// Displays waiting to have one wallpaper recalled together.
+///
+/// Displays that share a wallpaper register within milliseconds of each
+/// other, so the apply fires once no display has joined for `quiet`, and at
+/// the latest `settle` after the first one. A fixed 2 s wait used to delay
+/// every login by 2 s even with a single display.
+#[derive(Debug)]
+struct PendingRecall {
+    latest: tokio::time::Instant,
+    due: tokio::time::Instant,
+    displays: Vec<scheduler::DisplayId>,
+}
+
+impl PendingRecall {
+    fn new(now: tokio::time::Instant, settle: Duration, quiet: Duration) -> Self {
+        let latest = now + settle;
+        Self {
+            latest,
+            due: (now + quiet).min(latest),
+            displays: Vec::new(),
+        }
+    }
+
+    fn join(&mut self, now: tokio::time::Instant, quiet: Duration, display: scheduler::DisplayId) {
+        self.displays.push(display);
+        self.due = (now + quiet).min(self.latest);
+    }
+}
+
 /// Spawn the dispatcher. `restore_last` mirrors `cli.restore_last` —
 /// when false the wallpaper-recall watcher is never started even
 pub fn spawn(state: Arc<DaemonContext>, restore_last: bool) {
@@ -100,27 +129,29 @@ fn spawn_wallpaper_recall(state: Arc<DaemonContext>) {
             // Settle window: how long to wait after the first display
             // for the group joins before firing the apply.
             const SETTLE: Duration = Duration::from_secs(2);
+            // Quiet window: the group is complete once no display joined
+            // for this long.
+            const QUIET: Duration = Duration::from_millis(250);
             // Far-future placeholder when nothing is pending, so the
             // select loop has a real deadline to wait on without an
             const IDLE_PARK: Duration = Duration::from_secs(3600);
 
             let mut seen: HashSet<scheduler::DisplayId> = HashSet::new();
-            let mut pending: HashMap<RecallKey, (tokio::time::Instant, Vec<scheduler::DisplayId>)> =
-                HashMap::new();
+            let mut pending: HashMap<RecallKey, PendingRecall> = HashMap::new();
             let mut events_rx = state.router.subscribe_events();
             let mut shutdown = state.shutdown_subscribe();
 
             // Initial sweep of already-registered displays.
             for snap in state.router.snapshot_displays().await {
                 if seen.insert(snap.id) {
-                    record(&state, &mut pending, snap, SETTLE);
+                    record(&state, &mut pending, snap, SETTLE, QUIET);
                 }
             }
 
             loop {
                 let next_deadline = pending
                     .values()
-                    .map(|(d, _)| *d)
+                    .map(|p| p.due)
                     .min()
                     .unwrap_or_else(|| tokio::time::Instant::now() + IDLE_PARK);
                 let sleep = tokio::time::sleep_until(next_deadline);
@@ -141,7 +172,7 @@ fn spawn_wallpaper_recall(state: Arc<DaemonContext>) {
                         };
                         for snap in snaps {
                             if seen.insert(snap.id) {
-                                record(&state, &mut pending, snap, SETTLE);
+                                record(&state, &mut pending, snap, SETTLE, QUIET);
                             }
                         }
                     }
@@ -149,10 +180,10 @@ fn spawn_wallpaper_recall(state: Arc<DaemonContext>) {
                         let now = tokio::time::Instant::now();
                         let due: Vec<RecallKey> = pending
                             .iter()
-                            .filter_map(|(k, (d, _))| (*d <= now).then(|| k.clone()))
+                            .filter_map(|(k, p)| (p.due <= now).then(|| k.clone()))
                             .collect();
                         for key in due {
-                            if let Some((_, ids)) = pending.remove(&key) {
+                            if let Some(PendingRecall { displays: ids, .. }) = pending.remove(&key) {
                                 let state2 = state.clone();
                                 let wp_id = key.wallpaper_id.clone();
                                 let canvas_id = key.canvas_id.clone();
@@ -206,9 +237,10 @@ fn spawn_wallpaper_recall(state: Arc<DaemonContext>) {
 
 fn record(
     state: &Arc<DaemonContext>,
-    pending: &mut HashMap<RecallKey, (tokio::time::Instant, Vec<scheduler::DisplayId>)>,
+    pending: &mut HashMap<RecallKey, PendingRecall>,
     snap: routing::DisplaySnapshot,
     settle: Duration,
+    quiet: Duration,
 ) {
     let key = snap.instance_id.as_deref().unwrap_or(&snap.name);
     let playlist_owned = state.settings.resolved_playlist_id(key).is_some();
@@ -229,11 +261,49 @@ fn record(
             (wallpaper_id, None)
         }
     };
-    let entry = pending
+    let now = tokio::time::Instant::now();
+    pending
         .entry(RecallKey {
             wallpaper_id: wp_id,
             canvas_id,
         })
-        .or_insert_with(|| (tokio::time::Instant::now() + settle, Vec::new()));
-    entry.1.push(snap.id);
+        .or_insert_with(|| PendingRecall::new(now, settle, quiet))
+        .join(now, quiet, snap.id);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SETTLE: Duration = Duration::from_secs(2);
+    const QUIET: Duration = Duration::from_millis(250);
+
+    #[test]
+    fn a_lone_display_is_recalled_after_the_quiet_window() {
+        let t0 = tokio::time::Instant::now();
+        let mut p = PendingRecall::new(t0, SETTLE, QUIET);
+        p.join(t0, QUIET, 1);
+        assert_eq!(p.due, t0 + QUIET);
+        assert_eq!(p.displays, vec![1]);
+    }
+
+    #[test]
+    fn each_joining_display_extends_the_window() {
+        let t0 = tokio::time::Instant::now();
+        let mut p = PendingRecall::new(t0, SETTLE, QUIET);
+        p.join(t0, QUIET, 1);
+        p.join(t0 + Duration::from_millis(200), QUIET, 2);
+        assert_eq!(p.due, t0 + Duration::from_millis(450));
+        assert_eq!(p.displays, vec![1, 2]);
+    }
+
+    #[test]
+    fn a_steady_trickle_of_displays_still_fires_at_the_settle_limit() {
+        let t0 = tokio::time::Instant::now();
+        let mut p = PendingRecall::new(t0, SETTLE, QUIET);
+        for i in 0..20 {
+            p.join(t0 + Duration::from_millis(200) * i, QUIET, i.into());
+        }
+        assert_eq!(p.due, t0 + SETTLE);
+    }
 }
