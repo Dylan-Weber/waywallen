@@ -260,12 +260,30 @@ pub fn display_point_to_texture(
     disp_y: f32,
     cfg: &CompositionConfig,
 ) -> Option<(f32, f32)> {
+    map_point(disp_x, disp_y, cfg, false)
+}
+
+/// Like [`display_point_to_texture`], but a point outside the displayed picture is pinned to its
+/// nearest edge instead of rejected: a held button keeps dragging past the picture.
+pub fn display_point_to_texture_clamped(
+    disp_x: f32,
+    disp_y: f32,
+    cfg: &CompositionConfig,
+) -> Option<(f32, f32)> {
+    map_point(disp_x, disp_y, cfg, true)
+}
+
+fn map_point(disp_x: f32, disp_y: f32, cfg: &CompositionConfig, clamp: bool) -> Option<(f32, f32)> {
     if cfg.display_w <= 0.0 || cfg.display_h <= 0.0 || cfg.dest_w <= 0.0 || cfg.dest_h <= 0.0 {
         return None;
     }
 
-    let display_u = disp_x / cfg.display_w;
-    let display_v = disp_y / cfg.display_h;
+    let mut display_u = disp_x / cfg.display_w;
+    let mut display_v = disp_y / cfg.display_h;
+    if clamp {
+        display_u = display_u.clamp(0.0, 1.0);
+        display_v = display_v.clamp(0.0, 1.0);
+    }
     if !(0.0..=1.0).contains(&display_u) || !(0.0..=1.0).contains(&display_v) {
         return None;
     }
@@ -290,8 +308,12 @@ pub fn display_point_to_texture(
     };
     let pre_x = pre_u * pre_w;
     let pre_y = pre_v * pre_h;
-    let source_u = (pre_x - cfg.dest_x) / cfg.dest_w;
-    let source_v = (pre_y - cfg.dest_y) / cfg.dest_h;
+    let mut source_u = (pre_x - cfg.dest_x) / cfg.dest_w;
+    let mut source_v = (pre_y - cfg.dest_y) / cfg.dest_h;
+    if clamp {
+        source_u = source_u.clamp(0.0, 1.0);
+        source_v = source_v.clamp(0.0, 1.0);
+    }
     if !(0.0..=1.0).contains(&source_u) || !(0.0..=1.0).contains(&source_v) {
         return None;
     }
@@ -319,6 +341,53 @@ fn axis_centered(tex: f32, disp: f32, factor: f32) -> (f32, f32, f32, f32) {
 
 // ---------------------------------------------------------------------------
 // Tests
+
+/// The buttons a display has pressed inside the picture. While one is held the pointer keeps
+/// reporting past the picture's edge and its release always arrives, so a renderer never keeps
+/// a drag the user ended outside the picture.
+#[derive(Default)]
+pub struct Drag {
+    held: Vec<u32>,
+}
+
+impl Drag {
+    pub fn held(&self) -> Vec<u32> {
+        self.held.clone()
+    }
+
+    pub fn clear(&mut self) {
+        self.held.clear();
+    }
+
+    pub fn motion(&self, x: f32, y: f32, cfg: &CompositionConfig) -> (f32, f32) {
+        if !self.held.is_empty() {
+            if let Some(point) = display_point_to_texture_clamped(x, y, cfg) {
+                return point;
+            }
+        }
+        display_motion_to_texture(x, y, cfg)
+    }
+
+    /// The texture point of a press inside the picture; a press outside it starts no drag.
+    pub fn press(&mut self, button: u32, x: f32, y: f32, cfg: &CompositionConfig) -> Option<(f32, f32)> {
+        let point = display_point_to_texture(x, y, cfg)?;
+        if !self.held.contains(&button) {
+            self.held.push(button);
+        }
+        Some(point)
+    }
+
+    /// The texture point of a release: always for a held button, wherever the pointer is.
+    pub fn release(&mut self, button: u32, x: f32, y: f32, cfg: &CompositionConfig) -> Option<(f32, f32)> {
+        match self.held.iter().position(|b| *b == button) {
+            Some(index) => {
+                self.held.remove(index);
+                display_point_to_texture_clamped(x, y, cfg)
+            }
+            None => display_point_to_texture(x, y, cfg),
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -674,6 +743,51 @@ mod tests {
         assert!(display_point_to_texture(350.0, 75.0, &c).is_none()); // right of dest
         assert!(display_point_to_texture(150.0, 200.0, &c).is_none()); // below dest
         assert!(display_point_to_texture(150.0, 100.0, &c).is_some()); // inside dest
+    }
+
+    #[test]
+    fn clamped_point_pins_to_the_picture_edge() {
+        let c = cfg((0.0, 0.0, 100.0, 100.0), (100.0, 50.0, 200.0, 100.0), 0);
+        approx(display_point_to_texture_clamped(50.0, 75.0, &c).unwrap(), (0.0, 25.0));
+        approx(display_point_to_texture_clamped(1000.0, 400.0, &c).unwrap(), (100.0, 100.0));
+        approx(display_point_to_texture_clamped(-5.0, -5.0, &c).unwrap(), (0.0, 0.0));
+        approx(display_point_to_texture_clamped(200.0, 100.0, &c).unwrap(), (50.0, 50.0));
+    }
+
+    #[test]
+    fn drag_started_inside_keeps_tracking_and_releases_outside() {
+        // The picture covers only the middle of the display (an ultrawide showing a 16:9 scene).
+        let c = cfg((0.0, 0.0, 100.0, 100.0), (100.0, 50.0, 200.0, 100.0), 0);
+        let mut drag = Drag::default();
+        assert_eq!(drag.motion(50.0, 75.0, &c), (-1.0, -1.0), "no button: leaving the picture is a leave");
+
+        assert!(drag.press(0x110, 150.0, 100.0, &c).is_some());
+        approx(drag.motion(50.0, 75.0, &c), (0.0, 25.0));
+        assert_ne!(drag.motion(1000.0, 75.0, &c), (-1.0, -1.0));
+        approx(drag.release(0x110, 50.0, 75.0, &c).unwrap(), (0.0, 25.0));
+
+        assert_eq!(drag.motion(50.0, 75.0, &c), (-1.0, -1.0), "the drag is over");
+        assert!(drag.release(0x110, 50.0, 75.0, &c).is_none(), "a release without a press outside the picture is dropped");
+    }
+
+    #[test]
+    fn press_outside_the_picture_is_not_a_drag() {
+        let c = cfg((0.0, 0.0, 100.0, 100.0), (100.0, 50.0, 200.0, 100.0), 0);
+        let mut drag = Drag::default();
+        assert!(drag.press(0x110, 50.0, 75.0, &c).is_none());
+        assert_eq!(drag.motion(150.0, 25.0, &c), (-1.0, -1.0));
+        assert!(drag.held().is_empty());
+    }
+
+    #[test]
+    fn each_button_releases_on_its_own() {
+        let c = cfg((0.0, 0.0, 100.0, 100.0), (100.0, 50.0, 200.0, 100.0), 0);
+        let mut drag = Drag::default();
+        drag.press(0x110, 150.0, 100.0, &c);
+        drag.press(0x111, 150.0, 100.0, &c);
+        assert!(drag.release(0x110, 0.0, 0.0, &c).is_some());
+        assert_ne!(drag.motion(0.0, 0.0, &c), (-1.0, -1.0), "the right button still drags");
+        assert_eq!(drag.held(), vec![0x111]);
     }
 
     #[test]

@@ -16,7 +16,7 @@ use crate::wallframe::ipc::proto::{
 // Display-protocol failures are daemon-internal; this layer talks to
 // display consumers over a UDS, not public WS or D-Bus surfaces.
 use crate::error::{Error, Result, ResultExt};
-use crate::wallframe::display::layout::{display_motion_to_texture, display_point_to_texture};
+use crate::wallframe::display::layout::{display_point_to_texture, Drag};
 use crate::wallframe::renderer_manager::{PublishedPool, RendererHandle};
 use crate::wallframe::routing::{
     ConsumerImportFailureKind, ConsumerImportFailureOutcome, DisplayConsumptionPermit,
@@ -493,6 +493,8 @@ async fn run_frame_loop(
     // Keep display-space coordinates across pool replacement. Replaying the
     // original timestamp must not steal focus from a newer sample on another output.
     let mut pointer_sample: Option<RendererPointerMotion> = None;
+    // Buttons pressed on the picture: they keep the pointer tracked, and released, past its edge.
+    let mut drag = Drag::default();
     let mut pending_arms = HashMap::<(u64, u64), crate::wallframe::sync::FrameConsumerArm>::new();
     let mut release_sessions =
         HashMap::<String, crate::wallframe::sync::FrameConsumerSession>::new();
@@ -534,11 +536,12 @@ async fn run_frame_loop(
                         break Err(e);
                     }
                     if let Some(sample) = pointer_sample.as_ref() {
-                        forward_pointer_sample(&router, display_id, &renderer, &initial_config, sample).await;
+                        forward_pointer_sample(&router, display_id, &renderer, &initial_config, &drag, sample).await;
                     }
                 }
                 Some(DisplayOutEvent::Unbind { buffer_generation }) => {
                     if let Some(renderer) = bound_renderer.as_ref() {
+                        release_held(&router, renderer, &mut drag).await;
                         leave_pointer(&router, display_id, renderer).await;
                     }
                     bound_renderer = None;
@@ -565,7 +568,7 @@ async fn run_frame_loop(
                         break Err(e);
                     }
                     if let (Some(renderer), Some(sample)) = (bound_renderer.as_ref(), pointer_sample.as_ref()) {
-                        forward_pointer_sample(&router, display_id, renderer, &cfg, sample).await;
+                        forward_pointer_sample(&router, display_id, renderer, &cfg, &drag, sample).await;
                     }
                 }
                 Some(DisplayOutEvent::SetPresentationSnapshot(presentation)) => {
@@ -724,7 +727,7 @@ async fn run_frame_loop(
                     }
                     let sample = RendererPointerMotion { x, y, timestamp_us, modifiers };
                     if let (Some(r), Some(cfg)) = (bound_renderer.as_ref(), latest_config.as_ref()) {
-                        forward_pointer_sample(&router, display_id, r, cfg, &sample).await;
+                        forward_pointer_sample(&router, display_id, r, cfg, &drag, &sample).await;
                     }
                     pointer_sample = Some(sample);
                 }
@@ -739,7 +742,11 @@ async fn run_frame_loop(
                         break Err(Error::Internal(anyhow!(message)));
                     }
                     if let (Some(r), Some(cfg)) = (bound_renderer.as_ref(), latest_config.as_ref()) {
-                        if let Some((tx, ty)) = display_point_to_texture(x, y, cfg) {
+                        let mapped = match state {
+                            wire::PointerButtonState::Pressed => drag.press(button, x, y, cfg),
+                            wire::PointerButtonState::Released => drag.release(button, x, y, cfg),
+                        };
+                        if let Some((tx, ty)) = mapped {
                             if let Err(e) = router
                                 .forward_pointer_button(
                                     &r.id,
@@ -836,6 +843,7 @@ async fn run_frame_loop(
     let _ = stream.shutdown(std::net::Shutdown::Both);
     let _ = reader_handle.await;
     if let Some(renderer) = bound_renderer.as_ref() {
+        release_held(&router, renderer, &mut drag).await;
         leave_pointer(&router, display_id, renderer).await;
     }
     pending_arms.clear();
@@ -850,9 +858,10 @@ async fn forward_pointer_sample(
     display_id: u64,
     renderer: &RendererHandle,
     config: &CompositionConfig,
+    drag: &Drag,
     sample: &RendererPointerMotion,
 ) {
-    let (x, y) = display_motion_to_texture(sample.x, sample.y, config);
+    let (x, y) = drag.motion(sample.x, sample.y, config);
     if let Err(error) = router
         .forward_pointer_motion(
             display_id,
@@ -868,6 +877,26 @@ async fn forward_pointer_sample(
     {
         log::debug!("display {display_id}: pointer_motion forward failed: {error}");
     }
+}
+
+/// A display going away mid-drag would leave the renderer holding the button.
+async fn release_held(router: &Router, renderer: &RendererHandle, drag: &mut Drag) {
+    for button in drag.held() {
+        let _ = router
+            .forward_pointer_button(
+                &renderer.id,
+                RendererPointerButton {
+                    x: 0.0,
+                    y: 0.0,
+                    button,
+                    state: RendererPointerButtonState::Released,
+                    timestamp_us: 0,
+                    modifiers: 0,
+                },
+            )
+            .await;
+    }
+    drag.clear();
 }
 
 async fn leave_pointer(router: &Router, display_id: u64, renderer: &RendererHandle) {
