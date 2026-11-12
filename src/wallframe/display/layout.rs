@@ -260,7 +260,7 @@ pub fn display_point_to_texture(
     disp_y: f32,
     cfg: &CompositionConfig,
 ) -> Option<(f32, f32)> {
-    map_point(disp_x, disp_y, cfg, false)
+    map_point(disp_x, disp_y, cfg, Bounds::Reject)
 }
 
 /// Like [`display_point_to_texture`], but a point outside the displayed picture is pinned to its
@@ -270,21 +270,40 @@ pub fn display_point_to_texture_clamped(
     disp_y: f32,
     cfg: &CompositionConfig,
 ) -> Option<(f32, f32)> {
-    map_point(disp_x, disp_y, cfg, true)
+    map_point(disp_x, disp_y, cfg, Bounds::Clamp)
 }
 
-fn map_point(disp_x: f32, disp_y: f32, cfg: &CompositionConfig, clamp: bool) -> Option<(f32, f32)> {
+/// Like [`display_point_to_texture`], but the mapping simply carries on past the picture and the
+/// display: an infinite drag keeps the pointer's position, which the wallpaper sees as unbounded.
+pub fn display_point_to_texture_unbounded(
+    disp_x: f32,
+    disp_y: f32,
+    cfg: &CompositionConfig,
+) -> Option<(f32, f32)> {
+    map_point(disp_x, disp_y, cfg, Bounds::Unbounded)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Bounds {
+    Reject,
+    Clamp,
+    Unbounded,
+}
+
+fn map_point(disp_x: f32, disp_y: f32, cfg: &CompositionConfig, bounds: Bounds) -> Option<(f32, f32)> {
     if cfg.display_w <= 0.0 || cfg.display_h <= 0.0 || cfg.dest_w <= 0.0 || cfg.dest_h <= 0.0 {
         return None;
     }
 
     let mut display_u = disp_x / cfg.display_w;
     let mut display_v = disp_y / cfg.display_h;
-    if clamp {
+    if bounds == Bounds::Clamp {
         display_u = display_u.clamp(0.0, 1.0);
         display_v = display_v.clamp(0.0, 1.0);
     }
-    if !(0.0..=1.0).contains(&display_u) || !(0.0..=1.0).contains(&display_v) {
+    if bounds != Bounds::Unbounded
+        && (!(0.0..=1.0).contains(&display_u) || !(0.0..=1.0).contains(&display_v))
+    {
         return None;
     }
 
@@ -310,11 +329,13 @@ fn map_point(disp_x: f32, disp_y: f32, cfg: &CompositionConfig, clamp: bool) -> 
     let pre_y = pre_v * pre_h;
     let mut source_u = (pre_x - cfg.dest_x) / cfg.dest_w;
     let mut source_v = (pre_y - cfg.dest_y) / cfg.dest_h;
-    if clamp {
+    if bounds == Bounds::Clamp {
         source_u = source_u.clamp(0.0, 1.0);
         source_v = source_v.clamp(0.0, 1.0);
     }
-    if !(0.0..=1.0).contains(&source_u) || !(0.0..=1.0).contains(&source_v) {
+    if bounds != Bounds::Unbounded
+        && (!(0.0..=1.0).contains(&source_u) || !(0.0..=1.0).contains(&source_v))
+    {
         return None;
     }
 
@@ -347,6 +368,9 @@ fn axis_centered(tex: f32, disp: f32, factor: f32) -> (f32, f32, f32, f32) {
 #[derive(Default)]
 pub struct Drag {
     held: Vec<u32>,
+    /// Set once a drag has left the display: only an infinite-drag display reports such positions,
+    /// and from then on the whole drag is unbounded.
+    unbounded: bool,
 }
 
 impl Drag {
@@ -356,12 +380,20 @@ impl Drag {
 
     pub fn clear(&mut self) {
         self.held.clear();
+        self.unbounded = false;
     }
 
-    /// Pointer motion on the display, pinned to the picture's edge outside it so a wallpaper that
+    /// Pointer motion on the display (or, in an infinite drag, past it), pinned to the picture's edge outside it so a wallpaper that
     /// follows the pointer keeps working beside the picture; off the display it is a leave.
-    pub fn motion(&self, x: f32, y: f32, cfg: &CompositionConfig) -> (f32, f32) {
-        if !(0.0..cfg.display_w).contains(&x) || !(0.0..cfg.display_h).contains(&y) {
+    pub fn motion(&mut self, x: f32, y: f32, cfg: &CompositionConfig) -> (f32, f32) {
+        let on_display = (0.0..cfg.display_w).contains(&x) && (0.0..cfg.display_h).contains(&y);
+        if !on_display && !self.held.is_empty() {
+            self.unbounded = true;
+        }
+        if self.unbounded {
+            return display_point_to_texture_unbounded(x, y, cfg).unwrap_or((-1.0, -1.0));
+        }
+        if !on_display {
             return (-1.0, -1.0);
         }
         display_point_to_texture_clamped(x, y, cfg).unwrap_or((-1.0, -1.0))
@@ -381,7 +413,15 @@ impl Drag {
         match self.held.iter().position(|b| *b == button) {
             Some(index) => {
                 self.held.remove(index);
-                display_point_to_texture_clamped(x, y, cfg)
+                let point = if self.unbounded {
+                    display_point_to_texture_unbounded(x, y, cfg)
+                } else {
+                    display_point_to_texture_clamped(x, y, cfg)
+                };
+                if self.held.is_empty() {
+                    self.unbounded = false;
+                }
+                point
             }
             None => display_point_to_texture(x, y, cfg),
         }
@@ -745,6 +785,55 @@ mod tests {
     }
 
     #[test]
+    fn unbounded_point_extends_past_the_picture_and_the_display() {
+        let c = cfg((0.0, 0.0, 100.0, 100.0), (100.0, 50.0, 200.0, 100.0), 0);
+        approx(display_point_to_texture_unbounded(50.0, 75.0, &c).unwrap(), (-25.0, 25.0));
+        approx(display_point_to_texture_unbounded(400.0, 300.0, &c).unwrap(), (150.0, 250.0));
+        approx(display_point_to_texture_unbounded(-100.0, -50.0, &c).unwrap(), (-100.0, -100.0));
+        approx(display_point_to_texture_unbounded(200.0, 100.0, &c).unwrap(), (50.0, 50.0));
+    }
+
+    #[test]
+    fn a_drag_past_the_display_keeps_going_instead_of_leaving() {
+        let c = cfg((0.0, 0.0, 100.0, 100.0), (100.0, 50.0, 200.0, 100.0), 0);
+        let mut drag = Drag::default();
+        drag.press(0x110, 150.0, 100.0, &c);
+        approx(drag.motion(400.0, 300.0, &c), (150.0, 250.0));
+        approx(drag.motion(-100.0, -50.0, &c), (-100.0, -100.0));
+    }
+
+    #[test]
+    fn once_a_drag_leaves_the_display_it_is_unbounded_until_released() {
+        let c = cfg((0.0, 0.0, 100.0, 100.0), (100.0, 50.0, 200.0, 100.0), 0);
+        let mut drag = Drag::default();
+        drag.press(0x110, 150.0, 100.0, &c);
+        approx(drag.motion(50.0, 75.0, &c), (0.0, 25.0));
+        drag.motion(400.0, 100.0, &c);
+        approx(drag.motion(50.0, 75.0, &c), (-25.0, 25.0));
+        approx(drag.release(0x110, 50.0, 75.0, &c).unwrap(), (-25.0, 25.0));
+        approx(drag.motion(50.0, 75.0, &c), (0.0, 25.0));
+        assert_eq!(drag.motion(400.0, 100.0, &c), (-1.0, -1.0));
+    }
+
+    #[test]
+    fn without_a_drag_the_display_edge_is_still_a_leave() {
+        let c = cfg((0.0, 0.0, 100.0, 100.0), (100.0, 50.0, 200.0, 100.0), 0);
+        let mut drag = Drag::default();
+        assert_eq!(drag.motion(400.0, 300.0, &c), (-1.0, -1.0));
+    }
+
+    #[test]
+    fn clearing_the_drag_ends_the_unbounded_run() {
+        let c = cfg((0.0, 0.0, 100.0, 100.0), (100.0, 50.0, 200.0, 100.0), 0);
+        let mut drag = Drag::default();
+        drag.press(0x110, 150.0, 100.0, &c);
+        drag.motion(400.0, 100.0, &c);
+        drag.clear();
+        drag.press(0x110, 150.0, 100.0, &c);
+        approx(drag.motion(50.0, 75.0, &c), (0.0, 25.0));
+    }
+
+    #[test]
     fn clamped_point_pins_to_the_picture_edge() {
         let c = cfg((0.0, 0.0, 100.0, 100.0), (100.0, 50.0, 200.0, 100.0), 0);
         approx(display_point_to_texture_clamped(50.0, 75.0, &c).unwrap(), (0.0, 25.0));
@@ -757,7 +846,7 @@ mod tests {
     fn motion_outside_the_picture_is_pinned_to_its_edge_while_on_the_display() {
         // The picture covers only the middle of the display (an ultrawide showing a 16:9 scene).
         let c = cfg((0.0, 0.0, 100.0, 100.0), (100.0, 50.0, 200.0, 100.0), 0);
-        let drag = Drag::default();
+        let mut drag = Drag::default();
         approx(drag.motion(50.0, 75.0, &c), (0.0, 25.0));
         approx(drag.motion(150.0, 10.0, &c), (25.0, 0.0));
         approx(drag.motion(150.0, 100.0, &c), (25.0, 50.0));

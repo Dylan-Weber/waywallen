@@ -536,7 +536,7 @@ async fn run_frame_loop(
                         break Err(e);
                     }
                     if let Some(sample) = pointer_sample.as_ref() {
-                        forward_pointer_sample(&router, display_id, &renderer, &initial_config, &drag, sample).await;
+                        forward_pointer_sample(&router, display_id, &renderer, &initial_config, &mut drag, sample).await;
                     }
                 }
                 Some(DisplayOutEvent::Unbind { buffer_generation }) => {
@@ -568,7 +568,7 @@ async fn run_frame_loop(
                         break Err(e);
                     }
                     if let (Some(renderer), Some(sample)) = (bound_renderer.as_ref(), pointer_sample.as_ref()) {
-                        forward_pointer_sample(&router, display_id, renderer, &cfg, &drag, sample).await;
+                        forward_pointer_sample(&router, display_id, renderer, &cfg, &mut drag, sample).await;
                     }
                 }
                 Some(DisplayOutEvent::SetPresentationSnapshot(presentation)) => {
@@ -727,7 +727,7 @@ async fn run_frame_loop(
                     }
                     let sample = RendererPointerMotion { x, y, timestamp_us, modifiers };
                     if let (Some(r), Some(cfg)) = (bound_renderer.as_ref(), latest_config.as_ref()) {
-                        forward_pointer_sample(&router, display_id, r, cfg, &drag, &sample).await;
+                        forward_pointer_sample(&router, display_id, r, cfg, &mut drag, &sample).await;
                     }
                     pointer_sample = Some(sample);
                 }
@@ -858,7 +858,7 @@ async fn forward_pointer_sample(
     display_id: u64,
     renderer: &RendererHandle,
     config: &CompositionConfig,
-    drag: &Drag,
+    drag: &mut Drag,
     sample: &RendererPointerMotion,
 ) {
     let (x, y) = drag.motion(sample.x, sample.y, config);
