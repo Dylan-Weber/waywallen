@@ -342,9 +342,8 @@ fn axis_centered(tex: f32, disp: f32, factor: f32) -> (f32, f32, f32, f32) {
 // ---------------------------------------------------------------------------
 // Tests
 
-/// The buttons a display has pressed inside the picture. While one is held the pointer keeps
-/// reporting past the picture's edge and its release always arrives, so a renderer never keeps
-/// a drag the user ended outside the picture.
+/// The buttons a display has pressed inside the picture. Their release always arrives, so a
+/// renderer never keeps a drag the user ended outside the picture.
 #[derive(Default)]
 pub struct Drag {
     held: Vec<u32>,
@@ -359,13 +358,13 @@ impl Drag {
         self.held.clear();
     }
 
+    /// Pointer motion on the display, pinned to the picture's edge outside it so a wallpaper that
+    /// follows the pointer keeps working beside the picture; off the display it is a leave.
     pub fn motion(&self, x: f32, y: f32, cfg: &CompositionConfig) -> (f32, f32) {
-        if !self.held.is_empty() {
-            if let Some(point) = display_point_to_texture_clamped(x, y, cfg) {
-                return point;
-            }
+        if !(0.0..cfg.display_w).contains(&x) || !(0.0..cfg.display_h).contains(&y) {
+            return (-1.0, -1.0);
         }
-        display_motion_to_texture(x, y, cfg)
+        display_point_to_texture_clamped(x, y, cfg).unwrap_or((-1.0, -1.0))
     }
 
     /// The texture point of a press inside the picture; a press outside it starts no drag.
@@ -755,18 +754,23 @@ mod tests {
     }
 
     #[test]
-    fn drag_started_inside_keeps_tracking_and_releases_outside() {
+    fn motion_outside_the_picture_is_pinned_to_its_edge_while_on_the_display() {
         // The picture covers only the middle of the display (an ultrawide showing a 16:9 scene).
         let c = cfg((0.0, 0.0, 100.0, 100.0), (100.0, 50.0, 200.0, 100.0), 0);
-        let mut drag = Drag::default();
-        assert_eq!(drag.motion(50.0, 75.0, &c), (-1.0, -1.0), "no button: leaving the picture is a leave");
-
-        assert!(drag.press(0x110, 150.0, 100.0, &c).is_some());
+        let drag = Drag::default();
         approx(drag.motion(50.0, 75.0, &c), (0.0, 25.0));
-        assert_ne!(drag.motion(1000.0, 75.0, &c), (-1.0, -1.0));
-        approx(drag.release(0x110, 50.0, 75.0, &c).unwrap(), (0.0, 25.0));
+        approx(drag.motion(150.0, 10.0, &c), (25.0, 0.0));
+        approx(drag.motion(150.0, 100.0, &c), (25.0, 50.0));
+        assert_eq!(drag.motion(-1.0, 75.0, &c), (-1.0, -1.0), "off the display is a leave");
+        assert_eq!(drag.motion(301.0, 75.0, &c), (-1.0, -1.0));
+    }
 
-        assert_eq!(drag.motion(50.0, 75.0, &c), (-1.0, -1.0), "the drag is over");
+    #[test]
+    fn drag_started_inside_is_released_outside() {
+        let c = cfg((0.0, 0.0, 100.0, 100.0), (100.0, 50.0, 200.0, 100.0), 0);
+        let mut drag = Drag::default();
+        assert!(drag.press(0x110, 150.0, 100.0, &c).is_some());
+        approx(drag.release(0x110, 50.0, 75.0, &c).unwrap(), (0.0, 25.0));
         assert!(drag.release(0x110, 50.0, 75.0, &c).is_none(), "a release without a press outside the picture is dropped");
     }
 
@@ -775,7 +779,6 @@ mod tests {
         let c = cfg((0.0, 0.0, 100.0, 100.0), (100.0, 50.0, 200.0, 100.0), 0);
         let mut drag = Drag::default();
         assert!(drag.press(0x110, 50.0, 75.0, &c).is_none());
-        assert_eq!(drag.motion(150.0, 25.0, &c), (-1.0, -1.0));
         assert!(drag.held().is_empty());
     }
 
@@ -786,7 +789,6 @@ mod tests {
         drag.press(0x110, 150.0, 100.0, &c);
         drag.press(0x111, 150.0, 100.0, &c);
         assert!(drag.release(0x110, 0.0, 0.0, &c).is_some());
-        assert_ne!(drag.motion(0.0, 0.0, &c), (-1.0, -1.0), "the right button still drags");
         assert_eq!(drag.held(), vec![0x111]);
     }
 
