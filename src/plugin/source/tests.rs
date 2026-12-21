@@ -2439,3 +2439,130 @@ return M
     // The OTHER plugin's VM is provably unaffected.
     assert!(mgr.call_discover("light", "", "", 1, &[]).await.is_ok());
 }
+
+// open-wallpaper-engine's Wallpaper Engine plugin (OWE_PLUGIN = its main.lua): a Workshop preset (a project.json
+// with no type and a "dependency") is listed and plays its parent with the preset's values.
+#[test]
+fn owe_plugin_lists_presets_and_applies_their_values() {
+    let Ok(plugin) = std::env::var("OWE_PLUGIN") else {
+        eprintln!("set OWE_PLUGIN to open-wallpaper-engine's plugin main.lua");
+        return;
+    };
+    let steam = tempfile::tempdir().unwrap();
+    let workshop = steam.path().join("steamapps/workshop/content/431960");
+    let parent = workshop.join("100");
+    let preset = workshop.join("200");
+    let web_parent = workshop.join("300");
+    let web_preset = workshop.join("400");
+    for dir in [&parent, &preset, &web_parent, &web_preset] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    std::fs::write(
+        parent.join("project.json"),
+        r#"{"title": "Parent", "type": "scene", "file": "scene.json",
+            "general": {"properties": {
+                "schemecolor": {"type": "color", "value": "0 0 0", "text": "scheme"},
+                "speed": {"type": "slider", "value": 1, "min": 0, "max": 10, "text": "speed"},
+                "flag": {"type": "bool", "value": true, "text": "flag"},
+                "label": {"type": "textinput", "value": "a", "text": "label"}}}}"#,
+    )
+    .unwrap();
+    std::fs::write(parent.join("scene.pkg"), b"pkg").unwrap();
+    std::fs::write(
+        preset.join("project.json"),
+        r#"{"title": "Preset", "dependency": "100", "contentrating": "Everyone",
+            "preset": {"schemecolor": "1 0 0", "speed": 7, "flag": false, "label": "b", "_d0": null}}"#,
+    )
+    .unwrap();
+    std::fs::write(preset.join("preview.jpg"), b"jpg").unwrap();
+    std::fs::write(
+        web_parent.join("project.json"),
+        r#"{"title": "Web", "type": "web", "file": "index.html",
+            "general": {"properties": {"n": {"type": "slider", "value": 1, "text": "n"}}}}"#,
+    )
+    .unwrap();
+    std::fs::write(web_parent.join("index.html"), b"<html></html>").unwrap();
+    std::fs::write(
+        web_preset.join("project.json"),
+        r#"{"title": "Web preset", "dependency": "300", "preset": {"n": 5}}"#,
+    )
+    .unwrap();
+
+    let mgr = SourceManager::new().unwrap();
+    let name = mgr
+        .load_plugin(std::path::Path::new(&plugin), "test.plugin", "1.0", ENTRY_VERSION)
+        .unwrap();
+    let mut libs = HashMap::new();
+    libs.insert(name.clone(), vec![steam.path().to_string_lossy().to_string()]);
+    block(async { mgr.scan_all(&libs).await.unwrap() });
+    let entries = mgr.list();
+    let find = |title: &str| entries.iter().find(|e| e.name == title).cloned();
+
+    // the preset is listed on its own, as its parent's type, with its own preview
+    let scene = find("Preset").expect("the scene preset is listed");
+    assert_eq!(scene.wp_type, "scene");
+    assert!(find("Parent").is_some());
+    assert_ne!(scene.resource, find("Parent").unwrap().resource);
+    assert_eq!(
+        scene.preview.as_deref(),
+        Some(preset.join("preview.jpg").to_string_lossy().as_ref())
+    );
+
+    // it plays the parent's scene with the preset's values
+    let apply = block_value(async { mgr.call_apply(&name, &scene).await.unwrap() });
+    assert_eq!(
+        apply.extras.get("path").map(String::as_str),
+        Some(parent.join("scene.pkg").to_string_lossy().as_ref())
+    );
+    let defaults = &apply.default_user_properties;
+    assert_eq!(defaults.get("waywallen.scheme_color").map(String::as_str), Some("1 0 0"));
+    assert_eq!(defaults.get("speed").map(String::as_str), Some("7"));
+    assert_eq!(defaults.get("flag").map(String::as_str), Some("false"));
+    assert_eq!(defaults.get("label").map(String::as_str), Some("b"));
+    assert!(!defaults.contains_key("_d0"));
+
+    // its properties are the parent's, valued as the preset says
+    let props = block_value(async { mgr.call_properties(&name, &scene).await.unwrap() }).unwrap();
+    let props: serde_json::Value = serde_json::from_str(&props).unwrap();
+    assert_eq!(props["speed"]["value"], serde_json::json!(7));
+    assert_eq!(props["flag"]["value"], serde_json::json!(false));
+    assert_eq!(props["waywallen.scheme_color"]["value"], serde_json::json!("1 0 0"));
+
+    // a web preset opens its parent's page
+    let web = find("Web preset").expect("the web preset is listed");
+    assert_eq!(web.wp_type, "web");
+    let apply = block_value(async { mgr.call_apply(&name, &web).await.unwrap() });
+    assert_eq!(
+        apply.extras.get("path").map(String::as_str),
+        Some(web_parent.to_string_lossy().as_ref())
+    );
+    assert_eq!(apply.default_user_properties.get("n").map(String::as_str), Some("5"));
+}
+
+// open-wallpaper-engine's plugin asks the video renderer for Wallpaper Engine's matrix rule (by height).
+#[test]
+fn owe_plugin_asks_for_the_matrix_by_height_for_videos() {
+    let Ok(plugin) = std::env::var("OWE_PLUGIN") else {
+        eprintln!("set OWE_PLUGIN to open-wallpaper-engine's plugin main.lua");
+        return;
+    };
+    let steam = tempfile::tempdir().unwrap();
+    let video = steam.path().join("steamapps/workshop/content/431960/500");
+    std::fs::create_dir_all(&video).unwrap();
+    std::fs::write(
+        video.join("project.json"),
+        r#"{"title": "Clip", "type": "video", "file": "clip.mp4"}"#,
+    )
+    .unwrap();
+    std::fs::write(video.join("clip.mp4"), b"mp4").unwrap();
+    let mgr = SourceManager::new().unwrap();
+    let name = mgr
+        .load_plugin(std::path::Path::new(&plugin), "test.plugin", "1.0", ENTRY_VERSION)
+        .unwrap();
+    let mut libs = HashMap::new();
+    libs.insert(name.clone(), vec![steam.path().to_string_lossy().to_string()]);
+    block(async { mgr.scan_all(&libs).await.unwrap() });
+    let clip = mgr.list().into_iter().find(|e| e.name == "Clip").unwrap();
+    let apply = block_value(async { mgr.call_apply(&name, &clip).await.unwrap() });
+    assert_eq!(apply.extras.get("color_matrix").map(String::as_str), Some("height"));
+}
