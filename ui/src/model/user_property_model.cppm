@@ -49,6 +49,16 @@ public:
         OptionValuesRole,
         SectionRole,
         KindRole,
+        LayoutRole,
+        HtmlRole,
+        AlertTypeRole,
+        DividerStyleRole,
+        DividerHueRole,
+        DividerColorRole,
+        ImagePathRole,
+        ImageAlignRole,
+        LinkRole,
+        GroupRole,
     };
     Q_ENUM(Roles)
 
@@ -78,6 +88,7 @@ public:
     // push path (daemon RPC) is driven by `valueChanged` so it
     // can debounce without seeing the noise from external schema /
     // overrides rebuilds.
+    // Ignored for layout entries: they have no value.
     Q_INVOKABLE void setValue(const QString& key, const QString& value);
 
     // Clear each matching override. One `resetRequested` per key, in order.
@@ -109,6 +120,18 @@ private:
         QVariantList localized_option_labels;
         QStringList  option_values;
         double       order { 0.0 };
+        // Wallpaper Engine 2.9 layout entries (title, text, divider, image,
+        // group). Empty `layout` means a regular value property.
+        QString layout;
+        QString html;
+        QString alert_type;
+        QString divider_style;
+        double  divider_hue { -1.0 };
+        QString divider_color;
+        QString image_path;
+        QString image_align;
+        QString link;
+        QString group; // key of the enclosing group entry, if any
     };
 
     void    rebuildEntries_();
@@ -116,6 +139,7 @@ private:
     QString currentValueFor_(qsizetype row) const;
     void    notifyCurrentChanged_(const QString& key);
     auto    hasOverridesForKind_(const QString& kind) const -> bool;
+    auto    isLayoutKey_(const QString& key) const -> bool;
 
     QString                 m_schema_json;
     QString                 m_overrides_json;

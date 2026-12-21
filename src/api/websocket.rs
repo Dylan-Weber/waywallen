@@ -11,6 +11,7 @@ use tokio_tungstenite::{tungstenite::protocol::Message, WebSocketStream};
 use tokio_util::sync::CancellationToken;
 
 use crate::application;
+use crate::catalog::layout;
 use crate::catalog::properties::{
     canonical_user_property_key, dedupe_predefined_schema, is_daemon_display_property_key,
     user_property_default_wire_value, WallpaperLayoutOverride,

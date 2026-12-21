@@ -12,10 +12,27 @@ namespace waywallen::model
 namespace
 {
 
+// Wallpaper Engine 2.9 "Layout" entries: they only structure the list and
+// never carry a value. ("text" has always been a label-only description.)
+bool isLayoutType(const QString& type) {
+    return type == QLatin1String("title") || type == QLatin1String("text") ||
+           type == QLatin1String("divider") || type == QLatin1String("image") ||
+           type == QLatin1String("group") || type == QLatin1String("groupend");
+}
+
 bool isSupported(const QString& type, bool has_options) {
     return type == QLatin1String("color") || type == QLatin1String("slider") ||
            type == QLatin1String("bool") || type == QLatin1String("textinput") ||
-           type == QLatin1String("text") || (type == QLatin1String("combo") && has_options);
+           isLayoutType(type) || (type == QLatin1String("combo") && has_options);
+}
+
+QString stripStylePrefix(QString text) {
+    // The Wallpaper Engine plugin prepends a <style> block to every title.
+    if (text.startsWith(QLatin1String("<style>"))) {
+        const auto end = text.indexOf(QLatin1String("</style>"));
+        if (end >= 0) text = text.mid(end + 8).trimmed();
+    }
+    return text;
 }
 
 QString builtinKind() { return QStringLiteral("property"); }
@@ -75,7 +92,7 @@ UserPropertyListModel::UserPropertyListModel(QObject* parent): QAbstractListMode
             if (m_entries.isEmpty()) return;
             Q_EMIT dataChanged(index(0),
                                index(static_cast<int>(m_entries.size()) - 1),
-                               { LabelRole, OptionLabelsRole });
+                               { LabelRole, HtmlRole, OptionLabelsRole });
         });
 }
 
@@ -102,6 +119,16 @@ QHash<int, QByteArray> UserPropertyListModel::roleNames() const {
         { OptionValuesRole, "optionValues" },
         { SectionRole, "section" },
         { KindRole, "kind" },
+        { LayoutRole, "layout" },
+        { HtmlRole, "html" },
+        { AlertTypeRole, "alertType" },
+        { DividerStyleRole, "dividerStyle" },
+        { DividerHueRole, "dividerHue" },
+        { DividerColorRole, "dividerColor" },
+        { ImagePathRole, "imagePath" },
+        { ImageAlignRole, "imageAlign" },
+        { LinkRole, "link" },
+        { GroupRole, "group" },
     };
 }
 
@@ -140,6 +167,23 @@ QVariant UserPropertyListModel::data(const QModelIndex& index, int role) const {
     }
     case SectionRole: return e.section;
     case KindRole: return e.kind;
+    case LayoutRole: return e.layout;
+    case HtmlRole: {
+        if (e.layout.isEmpty()) return {};
+        // Annotated entries carry daemon-rendered rich text; translations
+        // replace it with the plain translated label.
+        const auto translated = PluginTranslationStore::instance()->translate(e.localized_label);
+        if (! translated.isEmpty()) return translated.toHtmlEscaped();
+        return e.html.isEmpty() ? e.label.toHtmlEscaped() : e.html;
+    }
+    case AlertTypeRole: return e.alert_type;
+    case DividerStyleRole: return e.divider_style;
+    case DividerHueRole: return e.divider_hue;
+    case DividerColorRole: return e.divider_color;
+    case ImagePathRole: return e.image_path;
+    case ImageAlignRole: return e.image_align;
+    case LinkRole: return e.link;
+    case GroupRole: return e.group;
     default: return {};
     }
 }
@@ -247,11 +291,42 @@ void UserPropertyListModel::rebuildEntries_() {
             e.value_suffix = v.value(QStringLiteral("suffix")).toString();
             e.default_wire = coerceDefaultWireString(v.value(QStringLiteral("value")), e.type);
             e.order        = v.value(QStringLiteral("order")).toDouble(0.0);
+            if (isLayoutType(e.type)) {
+                e.layout        = e.type;
+                e.html          = v.value(QStringLiteral("html")).toString();
+                e.alert_type    = v.value(QStringLiteral("alerttype")).toString().toLower();
+                e.divider_style = v.value(QStringLiteral("style")).toString().toLower();
+                e.divider_hue   = v.value(QStringLiteral("hue")).toDouble(-1.0);
+                e.divider_color = v.value(QStringLiteral("divider_color")).toString();
+                e.image_path    = v.value(QStringLiteral("image_path")).toString();
+                e.image_align   = v.value(QStringLiteral("alignment")).toString();
+                e.link          = v.value(QStringLiteral("link")).toString();
+                // Without the daemon's annotation, fall back to the plain title.
+                if (e.html.isEmpty()) {
+                    const auto raw = v.value(QStringLiteral("text")).toString();
+                    e.label        = stripStylePrefix(raw);
+                }
+                if (v.value(QStringLiteral("text")).toString().isEmpty()) e.label.clear();
+            }
             user_entries.append(std::move(e));
         }
         std::sort(user_entries.begin(), user_entries.end(), [](const Entry& a, const Entry& b) {
             return a.order < b.order;
         });
+        // Collapsible groups: every entry after a `group` belongs to it, up
+        // to the next `group` or `groupend`. `groupend` rows only mark the
+        // end and are not shown.
+        QString current_group;
+        for (auto& e : user_entries) {
+            if (e.layout == QLatin1String("group")) {
+                current_group = e.key;
+            } else if (e.layout == QLatin1String("groupend")) {
+                current_group.clear();
+            } else {
+                e.group = current_group;
+            }
+        }
+        user_entries.removeIf([](const Entry& e) { return e.layout == QLatin1String("groupend"); });
         m_entries.append(user_entries);
     }
     endResetModel();
@@ -323,7 +398,15 @@ void UserPropertyListModel::appendPredefinedEntries_(const QJsonObject& schema) 
     }
 }
 
+auto UserPropertyListModel::isLayoutKey_(const QString& key) const -> bool {
+    for (const auto& e : m_entries) {
+        if (e.key == key) return ! e.layout.isEmpty();
+    }
+    return false;
+}
+
 void UserPropertyListModel::setValue(const QString& key, const QString& value) {
+    if (isLayoutKey_(key)) return;
     m_overrides.insert(key, value);
     notifyCurrentChanged_(key);
     Q_EMIT overrideStateChanged();

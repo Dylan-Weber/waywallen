@@ -10,6 +10,8 @@ Item {
 
     property string wallpaperId: ""
     property var fallbackWallpaper: null
+    // Open layout groups, keyed by wallpaper id and group key. Groups start closed.
+    property var openGroups: ({})
     property bool showApply: true
     property bool nestedScrollEnabled: false
     property var valueLabels: ({})
@@ -857,6 +859,37 @@ Item {
                 required property bool hasAlpha
                 required property var optionLabels
                 required property var optionValues
+                required property string layout
+                required property string html
+                required property string alertType
+                required property string dividerStyle
+                required property real dividerHue
+                required property string dividerColor
+                required property string imagePath
+                required property string imageAlign
+                required property string link
+                required property string group
+
+                readonly property bool isLayout: layout !== ""
+                readonly property string groupId: (root.wp?.id_proto ?? "") + "/" + key
+                readonly property bool collapsed: group !== "" && root.openGroups[(root.wp?.id_proto ?? "") + "/" + group] !== true
+                readonly property color accentColor: dividerColor !== "" ? dividerColor : (dividerHue >= 0 ? Qt.hsla(dividerHue, 0.6, 0.6, 1) : MD.Token.color.outline_variant)
+
+                visible: !collapsed
+                height: collapsed ? 0 : implicitHeight
+
+                function alertBackground(kind) {
+                    switch (kind) {
+                    case "success":
+                        return Qt.rgba(0.20, 0.62, 0.32, 0.28);
+                    case "warning":
+                        return Qt.rgba(0.95, 0.68, 0.10, 0.28);
+                    case "danger":
+                        return MD.Token.color.error_container;
+                    default:
+                        return MD.Token.color.secondary_container;
+                    }
+                }
 
                 width: ListView.view ? (ListView.view.width - ListView.view.leftMargin - ListView.view.rightMargin) : 0
                 spacing: 2
@@ -871,6 +904,7 @@ Item {
                 }
 
                 MD.TextEdit {
+                    visible: !m_prop_delegate.isLayout
                     text: m_prop_delegate.label
                     textFormat: TextEdit.RichText
                     typescale: MD.Token.typescale.label_medium
@@ -882,6 +916,180 @@ Item {
                     activeFocusOnPress: false
                     wrapMode: TextEdit.WordWrap
                     onLinkActivated: link => MD.Util.openUrlExternally(link)
+                }
+
+                // Wallpaper Engine 2.9 layout entries. They only structure the
+                // list; none of them has a value.
+                MD.TextEdit {
+                    // title
+                    visible: m_prop_delegate.layout === "title"
+                    text: m_prop_delegate.html
+                    textFormat: TextEdit.RichText
+                    typescale: MD.Token.typescale.title_medium
+                    color: MD.Token.color.on_surface
+                    Layout.fillWidth: true
+                    Layout.topMargin: 6
+                    Layout.preferredHeight: Math.max(MD.Token.typescale.title_medium.line_height, contentHeight)
+                    readOnly: true
+                    selectByMouse: false
+                    activeFocusOnPress: false
+                    wrapMode: TextEdit.WordWrap
+                    onLinkActivated: link => MD.Util.openUrlExternally(link)
+                }
+
+                Rectangle {
+                    // group header: click to open or close the group
+                    visible: m_prop_delegate.layout === "group"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 36
+                    radius: 8
+                    color: MD.Token.color.surface_container_high
+
+                    RowLayout {
+                        anchors.fill: parent
+                        anchors.leftMargin: 10
+                        anchors.rightMargin: 10
+                        spacing: 8
+                        MD.Icon {
+                            name: root.openGroups[m_prop_delegate.groupId] === true ? MD.Token.icon.expand_less : MD.Token.icon.expand_more
+                            size: 20
+                        }
+                        MD.Text {
+                            Layout.fillWidth: true
+                            text: m_prop_delegate.html
+                            textFormat: Text.StyledText
+                            elide: Text.ElideRight
+                            typescale: MD.Token.typescale.label_large
+                            color: MD.Token.color.on_surface
+                        }
+                    }
+                    TapHandler {
+                        onTapped: {
+                            const next = Object.assign({}, root.openGroups);
+                            next[m_prop_delegate.groupId] = !(next[m_prop_delegate.groupId] === true);
+                            root.openGroups = next;
+                        }
+                    }
+                }
+
+                Rectangle {
+                    // text box; a coloured box when it has an alert type
+                    visible: m_prop_delegate.layout === "text"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: m_text_box.contentHeight + 2 * m_text_box.padding
+                    radius: 8
+                    color: m_prop_delegate.alertType !== "" ? m_prop_delegate.alertBackground(m_prop_delegate.alertType) : "transparent"
+
+                    MD.TextEdit {
+                        id: m_text_box
+                        property real padding: m_prop_delegate.alertType !== "" ? 10 : 0
+                        x: padding
+                        y: padding
+                        width: parent.width - 2 * padding
+                        text: m_prop_delegate.html
+                        textFormat: TextEdit.RichText
+                        typescale: MD.Token.typescale.body_small
+                        color: MD.Token.color.on_surface
+                        readOnly: true
+                        selectByMouse: false
+                        activeFocusOnPress: false
+                        wrapMode: TextEdit.WordWrap
+                        onLinkActivated: link => MD.Util.openUrlExternally(link)
+                    }
+                }
+
+                Item {
+                    // divider
+                    visible: m_prop_delegate.layout === "divider"
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 14
+
+                    Rectangle {
+                        // fade rule (also the fallback for the animated styles)
+                        visible: ["groove", "dots", "hatch", "notch"].indexOf(m_prop_delegate.dividerStyle) < 0
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width
+                        height: 2
+                        gradient: Gradient {
+                            orientation: Gradient.Horizontal
+                            GradientStop {
+                                position: 0
+                                color: Qt.rgba(m_prop_delegate.accentColor.r, m_prop_delegate.accentColor.g, m_prop_delegate.accentColor.b, 0)
+                            }
+                            GradientStop {
+                                position: 0.5
+                                color: m_prop_delegate.accentColor
+                            }
+                            GradientStop {
+                                position: 1
+                                color: Qt.rgba(m_prop_delegate.accentColor.r, m_prop_delegate.accentColor.g, m_prop_delegate.accentColor.b, 0)
+                            }
+                        }
+                    }
+                    Column {
+                        visible: m_prop_delegate.dividerStyle === "groove"
+                        anchors.verticalCenter: parent.verticalCenter
+                        width: parent.width
+                        Rectangle {
+                            width: parent.width
+                            height: 1
+                            color: Qt.darker(m_prop_delegate.accentColor, 1.6)
+                        }
+                        Rectangle {
+                            width: parent.width
+                            height: 1
+                            color: Qt.lighter(m_prop_delegate.accentColor, 1.4)
+                        }
+                    }
+                    Row {
+                        visible: m_prop_delegate.dividerStyle === "dots" || m_prop_delegate.dividerStyle === "hatch"
+                        anchors.verticalCenter: parent.verticalCenter
+                        spacing: m_prop_delegate.dividerStyle === "dots" ? 6 : 3
+                        clip: true
+                        width: parent.width
+                        Repeater {
+                            model: Math.ceil(parent.width / (m_prop_delegate.dividerStyle === "dots" ? 10 : 5))
+                            Rectangle {
+                                width: m_prop_delegate.dividerStyle === "dots" ? 4 : 2
+                                height: m_prop_delegate.dividerStyle === "dots" ? 4 : 8
+                                radius: m_prop_delegate.dividerStyle === "dots" ? 2 : 0
+                                rotation: m_prop_delegate.dividerStyle === "dots" ? 0 : 30
+                                color: m_prop_delegate.accentColor
+                            }
+                        }
+                    }
+                    Item {
+                        visible: m_prop_delegate.dividerStyle === "notch"
+                        anchors.fill: parent
+                        Rectangle {
+                            anchors.verticalCenter: parent.verticalCenter
+                            width: parent.width
+                            height: 1
+                            color: m_prop_delegate.accentColor
+                        }
+                        Rectangle {
+                            anchors.centerIn: parent
+                            width: 8
+                            height: 8
+                            rotation: 45
+                            color: m_prop_delegate.accentColor
+                        }
+                    }
+                }
+
+                Image {
+                    // image from the wallpaper folder
+                    visible: m_prop_delegate.layout === "image" && m_prop_delegate.imagePath !== ""
+                    Layout.preferredWidth: m_prop_delegate.imageAlign === "fit" ? m_prop_delegate.width : Math.min(m_prop_delegate.width, sourceSize.width)
+                    Layout.preferredHeight: sourceSize.width > 0 ? Layout.preferredWidth * sourceSize.height / sourceSize.width : 0
+                    Layout.alignment: Qt.AlignHCenter
+                    source: m_prop_delegate.imagePath !== "" ? "file://" + m_prop_delegate.imagePath.split("/").map(encodeURIComponent).join("/") : ""
+                    fillMode: Image.PreserveAspectFit
+                    asynchronous: true
+                    TapHandler {
+                        enabled: m_prop_delegate.link !== ""
+                        onTapped: MD.Util.openUrlExternally(m_prop_delegate.link)
+                    }
                 }
 
                 MD.Switch {
@@ -980,7 +1188,7 @@ Item {
                 }
 
                 MD.Text {
-                    visible: !m_prop_delegate.supported
+                    visible: !m_prop_delegate.supported && !m_prop_delegate.isLayout
                     text: qsTr("(%1 — not yet supported)").arg(m_prop_delegate.type)
                     typescale: MD.Token.typescale.body_small
                     color: MD.Token.color.on_surface_variant
