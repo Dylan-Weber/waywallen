@@ -539,7 +539,16 @@ pub(super) async fn dispatch_inner(
                 .await
                 .ok()
                 .flatten()
-                .map(|schema| dedupe_predefined_schema(&schema))
+                .map(|schema| {
+                    // Layout entries (titles, text boxes, dividers, images,
+                    // groups) are drawn by the UI; resolve their images
+                    // against the wallpaper's own folder.
+                    let base_dir = layout::wallpaper_base_dir(&entry.resource);
+                    layout::annotate_layout_schema(
+                        &dedupe_predefined_schema(&schema),
+                        base_dir.as_deref(),
+                    )
+                })
                 .unwrap_or_default();
             let supports_item_remove = state
                 .source_manager
@@ -655,6 +664,23 @@ pub(super) async fn dispatch_inner(
                 Err(_) => None,
             };
             let entry = entry.ok_or_else(|| Error::WallpaperNotFound(r.wallpaper_id.clone()))?;
+            // Layout entries carry no value; they must never be stored or
+            // pushed to a renderer as a user property.
+            let schema_for_key = state
+                .source_manager
+                .call_properties(&entry.plugin_name, &entry)
+                .await
+                .ok()
+                .flatten();
+            if schema_for_key
+                .as_deref()
+                .is_some_and(|schema| layout::layout_property_keys(schema).contains(&r.key))
+            {
+                return Err(Error::InvalidArgument(format!(
+                    "{} is a layout entry, not a property",
+                    r.key
+                )));
+            }
             use pb::wallpaper_property_set_request::Operation;
             let value = match r.operation {
                 Some(Operation::Value(value)) => Some(value),

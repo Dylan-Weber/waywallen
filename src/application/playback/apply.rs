@@ -418,6 +418,29 @@ pub async fn apply_wallpaper(
     let spawn_settings = app.settings.resolved_renderer_settings(&renderer);
     let (user_property_overrides, wallpaper_layout_override) =
         repo::get_wallpaper_render_properties(&app.db, entry.item_id).await?;
+    // Layout entries (titles, dividers, ...) are settings-panel decoration and
+    // must not reach the renderer, whatever the plugin or an old override says.
+    let mut apply = apply;
+    let (user_property_overrides, default_user_properties) =
+        if user_property_overrides.is_empty() && apply.default_user_properties.is_empty() {
+            (user_property_overrides, apply.default_user_properties)
+        } else {
+            let schema = app
+                .source_manager
+                .call_properties(&entry.plugin_name, &entry)
+                .await
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            (
+                crate::catalog::layout::strip_layout_properties(user_property_overrides, &schema),
+                crate::catalog::layout::strip_layout_properties(
+                    apply.default_user_properties,
+                    &schema,
+                ),
+            )
+        };
+    apply.default_user_properties = default_user_properties;
     let spawn_req = renderer_manager::SpawnRequest {
         wp_type: entry.wp_type.clone(),
         extras: apply.extras,
